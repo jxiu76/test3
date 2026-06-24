@@ -1,0 +1,549 @@
+{% extends "aipo_app/base.html" %}
+
+{% block title %}
+  {% if step == "preview" %}Map Fields: {{ tab_name }}{% else %}Interactive Mapper{% endif %}
+{% endblock %}
+
+{% block content %}
+<div style="padding:1.5rem 2rem; max-width:1200px; margin:0 auto;">
+
+  {# ── breadcrumb ── #}
+  {% if mapping %}
+    <a href="{% url 'template_mapping:mapping_list' mapping.project_id %}" style="font-size:0.875rem;">&larr; Back to Templates</a>
+    <h1 style="margin:0.4rem 0 0.25rem;">Edit Mapping: {{ mapping.name }}</h1>
+  {% elif project %}
+    <a href="{% url 'template_mapping:mapping_list' project.id %}" style="font-size:0.875rem;">&larr; Back to Templates</a>
+    <h1 style="margin:0.4rem 0 0.25rem;">New Template Mapping</h1>
+  {% else %}
+    <h1 style="margin:0 0 0.25rem;">Interactive Template Mapper</h1>
+  {% endif %}
+
+  {% if messages %}
+    {% for message in messages %}
+      <p style="background:#e6f4ea;padding:0.6rem 1rem;border-radius:4px;margin:0.75rem 0;">{{ message }}</p>
+    {% endfor %}
+  {% endif %}
+
+  {% if error %}
+    <p style="background:#fce8e6;padding:0.6rem 1rem;border-radius:4px;margin:0.75rem 0;">{{ error }}</p>
+  {% endif %}
+
+  {% if step == "form" %}
+
+  <p style="color:#5f6368;margin:0 0 1.25rem;">
+    Paste your Google Sheet URL and choose a tab. Then click cells in the sheet
+    preview to assign each field — no need to type cell references.
+  </p>
+
+  <form method="post" style="max-width:560px;">
+    {% csrf_token %}
+    <input type="hidden" name="step" value="fetch">
+    {% if project %}<input type="hidden" name="project_id" value="{{ project.id }}">{% endif %}
+
+    {% if not mapping %}
+    <div style="margin-bottom:1rem;">
+      <label style="display:block;font-weight:600;margin-bottom:0.25rem;">Mapping name</label>
+      <input type="text" name="name" value="{{ form_data.name }}"
+             placeholder="e.g. Reimbursement – Main Template"
+             style="width:100%;padding:0.5rem;box-sizing:border-box;" required>
+    </div>
+    {% endif %}
+
+    <div style="margin-bottom:1rem;">
+      <label style="display:block;font-weight:600;margin-bottom:0.25rem;">Template type</label>
+      <select name="template_type" id="templateTypeSelect"
+              style="width:100%;padding:0.5rem;" required>
+        <option value="">— select —</option>
+        {% for value, label in template_types %}
+          <option value="{{ value }}"
+            {% if form_data.template_type == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div style="margin-bottom:1rem;">
+      <label style="display:block;font-weight:600;margin-bottom:0.25rem;">Google Sheet URL</label>
+      <div style="display:flex;gap:0.5rem;">
+        <input type="url" name="sheet_url" id="sheetUrlInput"
+               value="{{ form_data.sheet_url }}"
+               placeholder="https://docs.google.com/spreadsheets/d/…"
+               style="flex:1;padding:0.5rem;box-sizing:border-box;" required>
+        <button type="button" id="loadTabsBtn"
+                style="padding:0.5rem 0.75rem;cursor:pointer;white-space:nowrap;">
+          Load Tabs
+        </button>
+      </div>
+      <small style="color:#5f6368;">Paste the full URL. The Sheet ID is extracted automatically.</small>
+    </div>
+
+    <div style="margin-bottom:1.5rem;">
+      <label style="display:block;font-weight:600;margin-bottom:0.25rem;">Sheet tab</label>
+      <select name="tab_name" id="tabSelect" style="width:100%;padding:0.5rem;">
+        <option value="">— paste URL and click Load Tabs —</option>
+        {% if form_data.tab_name %}
+          <option value="{{ form_data.tab_name }}" selected>{{ form_data.tab_name }}</option>
+        {% endif %}
+      </select>
+      <span id="tabsStatus" style="font-size:0.8rem;color:#5f6368;"></span>
+    </div>
+
+    <button type="submit"
+            style="padding:0.5rem 1.25rem;background:#1a73e8;color:#fff;border:none;border-radius:4px;cursor:pointer;">
+      Preview Sheet &rarr;
+    </button>
+  </form>
+
+  {% elif step == "preview" %}
+
+  {# ── top bar ── #}
+  <div style="display:flex;align-items:center;gap:1rem;flex-wrap:wrap;margin-bottom:0.75rem;">
+    <p style="margin:0;color:#5f6368;">
+      Tab: <strong>{{ tab_name }}</strong> &nbsp;|&nbsp;
+      Type: <strong>{{ template_type|title }}</strong>
+      {% if tabs|length > 1 %}
+        &nbsp;|&nbsp; Switch tab:
+        <select id="tabSwitcher" onchange="switchTab(this.value)"
+                style="padding:0.2rem 0.4rem;">
+          {% for t in tabs %}
+            <option value="{{ t }}" {% if t == tab_name %}selected{% endif %}>{{ t }}</option>
+          {% endfor %}
+        </select>
+      {% endif %}
+    </p>
+    <a href="{% if mapping %}{% url 'template_mapping:interactive_mapper_edit' mapping.id %}{% else %}{% url 'template_mapping:interactive_mapper' %}{% if project %}?project_id={{ project.id }}{% endif %}{% endif %}"
+       style="font-size:0.875rem;padding:0.3rem 0.75rem;border:1px solid #ccc;border-radius:4px;text-decoration:none;color:#333;">
+      &larr; Change Sheet
+    </a>
+  </div>
+
+  {# ── status bar ── #}
+  <div id="statusBar"
+       style="display:none;background:#e8f0fe;border:1px solid #4285f4;padding:0.5rem 1rem;border-radius:4px;margin-bottom:0.75rem;font-weight:600;color:#1a73e8;">
+  </div>
+
+  {# ── range offer banner ── #}
+  <div id="rangeBanner" data-range="" data-field=""
+       style="display:none;background:#fff8e1;border:1px solid #f9ab00;padding:0.5rem 1rem;border-radius:4px;margin-bottom:0.75rem;display:none;">
+    <span id="rangeOfferText"></span>
+    &nbsp;
+    <button type="button" onclick="acceptRange()"
+            style="padding:0.25rem 0.6rem;background:#f9ab00;border:none;border-radius:3px;cursor:pointer;font-weight:600;">
+      Yes, mark range
+    </button>
+    <button type="button" onclick="document.getElementById('rangeBanner').style.display='none';"
+            style="padding:0.25rem 0.6rem;margin-left:0.4rem;cursor:pointer;">
+      No
+    </button>
+  </div>
+
+  {# ── two-column layout ── #}
+  <div style="display:flex;gap:1rem;align-items:flex-start;">
+
+    {# ── LEFT PANEL: field list + summary ── #}
+    <div style="flex:0 0 260px;min-width:200px;">
+
+      <div style="border:1px solid #e0e0e0;border-radius:4px;overflow:hidden;margin-bottom:1rem;">
+        <div style="background:#f8f9fa;padding:0.5rem 0.75rem;border-bottom:1px solid #e0e0e0;font-weight:600;font-size:0.875rem;">
+          Fields to map
+        </div>
+        <div id="fieldPanel">
+          {% for field_name, label, default_type in fields %}
+          <div class="field-item" data-field="{{ field_name }}"
+               onclick="setActiveField('{{ field_name }}')"
+               style="padding:0.5rem 0.75rem;border-bottom:1px solid #f0f0f0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:0.875rem;">
+              {{ label }}
+              {% if default_type == "table" %}
+                <span style="font-size:0.7rem;color:#5f6368;margin-left:0.25rem;">(range)</span>
+              {% endif %}
+            </span>
+            <span class="field-status" style="font-size:0.8rem;font-weight:600;"></span>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <button type="button" onclick="resetAll()"
+              style="width:100%;padding:0.4rem;border:1px solid #d93025;color:#d93025;background:#fff;border-radius:4px;cursor:pointer;font-size:0.875rem;">
+        Reset All
+      </button>
+
+      {# ── summary table ── #}
+      <div id="summarySection" style="display:none;margin-top:1rem;">
+        <div style="font-weight:600;font-size:0.875rem;margin-bottom:0.4rem;">Mapped so far</div>
+        <table style="width:100%;border-collapse:collapse;font-size:0.8rem;">
+          <thead>
+            <tr style="background:#f8f9fa;text-align:left;">
+              <th style="padding:0.3rem 0.4rem;border-bottom:1px solid #e0e0e0;">Field</th>
+              <th style="padding:0.3rem 0.4rem;border-bottom:1px solid #e0e0e0;">Cell</th>
+              <th style="padding:0.3rem 0.4rem;border-bottom:1px solid #e0e0e0;">Value</th>
+              <th style="padding:0.3rem 0.4rem;border-bottom:1px solid #e0e0e0;"></th>
+            </tr>
+          </thead>
+          <tbody id="summaryBody"></tbody>
+        </table>
+      </div>
+
+    </div>{# end left panel #}
+
+    {# ── RIGHT PANEL: sheet preview ── #}
+    <div style="flex:1;overflow-x:auto;border:1px solid #e0e0e0;border-radius:4px;">
+      <table id="sheetPreview"
+             style="border-collapse:collapse;font-size:0.8rem;min-width:100%;">
+        <thead>
+          <tr style="background:#f8f9fa;">
+            <th style="padding:0.3rem 0.5rem;border:1px solid #e0e0e0;color:#5f6368;">#</th>
+            {% if preview_rows %}
+              {% for cell in preview_rows.0.cells %}
+              <th style="padding:0.3rem 0.5rem;border:1px solid #e0e0e0;color:#5f6368;font-weight:normal;font-family:monospace;">
+                {{ cell.ref|slice:":1" }}{# column letter only #}
+              </th>
+              {% endfor %}
+            {% endif %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in preview_rows %}
+          <tr>
+            <td style="padding:0.3rem 0.5rem;border:1px solid #e0e0e0;background:#f8f9fa;color:#9aa0a6;font-size:0.75rem;text-align:right;user-select:none;">
+              {{ row.row }}
+            </td>
+            {% for cell in row.cells %}
+            <td data-cell-ref="{{ cell.ref }}"
+                style="padding:0.3rem 0.5rem;border:1px solid #e0e0e0;background:#fff;min-width:60px;max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;"
+                title="{{ cell.ref }}: {{ cell.value }}">
+              {{ cell.value }}
+            </td>
+            {% endfor %}
+          </tr>
+          {% empty %}
+          <tr>
+            <td colspan="27" style="padding:1rem;text-align:center;color:#5f6368;">
+              No data found in this tab (first 30 rows).
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>{# end right panel #}
+
+  </div>{# end two-column #}
+
+  {# ── save form ── #}
+  <form id="saveForm" method="post" style="margin-top:1.25rem;display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+    {% csrf_token %}
+    <input type="hidden" name="step" value="save">
+    <input type="hidden" name="sheet_id" value="{{ sheet_id }}">
+    <input type="hidden" name="tab_name" value="{{ tab_name }}">
+    <input type="hidden" name="template_type" value="{{ template_type }}">
+    <input type="hidden" name="name" value="{{ name }}">
+    {% if project %}<input type="hidden" name="project_id" value="{{ project.id }}">{% endif %}
+    <input type="hidden" id="fieldMappingsInput" name="field_mappings" value="{}">
+
+    <button type="button" onclick="confirmTemplate()"
+            style="padding:0.5rem 1.25rem;background:#1a73e8;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:600;">
+      Confirm Template
+    </button>
+    <span id="confirmNote" style="font-size:0.8rem;color:#5f6368;"></span>
+  </form>
+
+  {% endif %}{# end step == preview #}
+
+</div>{# end outer wrapper #}
+{% endblock %}
+
+
+{% block scripts %}
+{% if step == "form" %}
+<script>
+(function () {
+  const urlInput   = document.getElementById('sheetUrlInput');
+  const tabSelect  = document.getElementById('tabSelect');
+  const statusSpan = document.getElementById('tabsStatus');
+  const loadBtn    = document.getElementById('loadTabsBtn');
+  const TABS_URL   = "{% url 'template_mapping:fetch_tabs_ajax' %}";
+
+  loadBtn.addEventListener('click', function () {
+    const url = urlInput.value.trim();
+    if (!url) { statusSpan.textContent = 'Paste a sheet URL first.'; return; }
+    statusSpan.textContent = 'Loading tabs…';
+    loadBtn.disabled = true;
+
+    fetch(TABS_URL + '?sheet_url=' + encodeURIComponent(url))
+      .then(r => r.json())
+      .then(data => {
+        loadBtn.disabled = false;
+        if (data.error) { statusSpan.textContent = 'Error: ' + data.error; return; }
+        tabSelect.innerHTML = '';
+        data.tabs.forEach(function (tab) {
+          const opt = document.createElement('option');
+          opt.value = tab; opt.textContent = tab;
+          tabSelect.appendChild(opt);
+        });
+        statusSpan.textContent = data.tabs.length + ' tab(s) found.';
+      })
+      .catch(function () {
+        loadBtn.disabled = false;
+        statusSpan.textContent = 'Request failed.';
+      });
+  });
+}());
+</script>
+
+{% elif step == "preview" %}
+<script>
+(function () {
+
+const FIELDS   = {{ fields_json|safe }};
+const EXISTING = {{ existing_json|safe }};
+
+let fieldMappings = {};   // { field_name: { cell, value, type } }
+let activeField   = null;
+let recentClicks  = [];   // last 3: { ref, row, col, fieldName }
+
+// ── helpers ──────────────────────────────────────────────────────────────
+
+function detectType(value) {
+  const v = (value || '').trim();
+  if (/^\d{1,4}[-/]\d{1,2}[-/]\d{2,4}$/.test(v)) return 'date';
+  if (v && /^[₱$€£¥]?\s*[\d,]+(\.\d{1,4})?$/.test(v)) return 'currency';
+  return 'text';
+}
+
+function cellTd(ref) {
+  return document.querySelector('[data-cell-ref="' + ref + '"]');
+}
+
+function highlightCell(ref, color) {
+  const td = cellTd(ref);
+  if (td) td.style.outline = '2px solid ' + (color || '#1a73e8');
+}
+
+function clearHighlight(ref) {
+  if (!ref) return;
+  // Don't clear if it's a range ref (contains colon)
+  if (ref.includes(':')) return;
+  const td = cellTd(ref);
+  if (td) td.style.outline = '';
+}
+
+// ── field panel ──────────────────────────────────────────────────────────
+
+function setActiveField(name) {
+  activeField = name;
+  document.querySelectorAll('.field-item').forEach(function (el) {
+    if (el.dataset.field === name) {
+      el.style.background = '#fff3cd';
+      el.style.outline = '2px solid #f9ab00';
+    } else {
+      el.style.background = '';
+      el.style.outline = '';
+    }
+  });
+  const bar = document.getElementById('statusBar');
+  if (name) {
+    const f = FIELDS.find(function (x) { return x.name === name; });
+    bar.textContent = 'Click a cell to assign: ' + (f ? f.label : name);
+    bar.style.display = 'block';
+  } else {
+    bar.style.display = 'none';
+  }
+}
+
+function updateFieldPanel() {
+  FIELDS.forEach(function (f) {
+    const item = document.querySelector('.field-item[data-field="' + f.name + '"]');
+    if (!item) return;
+    const st = item.querySelector('.field-status');
+    const m  = fieldMappings[f.name];
+    if (m) {
+      st.textContent = '✓ ' + m.cell;
+      st.style.color = '#137333';
+    } else {
+      st.textContent = '';
+    }
+  });
+}
+
+function updateSummary() {
+  const section = document.getElementById('summarySection');
+  const tbody   = document.getElementById('summaryBody');
+  const mapped  = FIELDS.filter(function (f) { return fieldMappings[f.name]; });
+  if (mapped.length === 0) { section.style.display = 'none'; return; }
+  section.style.display = 'block';
+  tbody.innerHTML = '';
+  mapped.forEach(function (f) {
+    const m  = fieldMappings[f.name];
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td style="padding:0.3rem 0.4rem;border-bottom:1px solid #f0f0f0;">' + f.label + '</td>' +
+      '<td style="padding:0.3rem 0.4rem;border-bottom:1px solid #f0f0f0;font-family:monospace;">' + m.cell + '</td>' +
+      '<td style="padding:0.3rem 0.4rem;border-bottom:1px solid #f0f0f0;color:#5f6368;max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + m.value + '">' + (m.value || '<em>(empty)</em>') + '</td>' +
+      '<td style="padding:0.3rem 0.4rem;border-bottom:1px solid #f0f0f0;">' +
+        '<button type="button" onclick="setActiveField(\'' + f.name + '\')" ' +
+        'style="font-size:0.75rem;padding:0.15rem 0.4rem;cursor:pointer;">Re-map</button>' +
+      '</td>';
+    tbody.appendChild(tr);
+  });
+  const note = document.getElementById('confirmNote');
+  note.textContent = mapped.length + ' of ' + FIELDS.length + ' field(s) mapped.';
+}
+
+// ── range detection ───────────────────────────────────────────────────────
+
+function checkRangePattern() {
+  if (recentClicks.length < 3) return;
+  const [a, b, c] = recentClicks.slice(-3);
+  if (a.col === b.col && b.col === c.col &&
+      b.row === a.row + 1 && c.row === b.row + 1) {
+    const rangeRef = a.col + a.row + ':' + c.col + c.row;
+    const banner   = document.getElementById('rangeBanner');
+    document.getElementById('rangeOfferText').textContent =
+      'Is this a table range? Mark ' + rangeRef + '?';
+    banner.dataset.range = rangeRef;
+    banner.dataset.field = c.fieldName;
+    banner.style.display = 'block';
+  }
+}
+
+window.acceptRange = function () {
+  const banner    = document.getElementById('rangeBanner');
+  const rangeRef  = banner.dataset.range;
+  const fieldName = banner.dataset.field;
+  if (fieldMappings[fieldName]) {
+    fieldMappings[fieldName].cell = rangeRef;
+    fieldMappings[fieldName].type = 'table';
+  }
+  banner.style.display = 'none';
+  recentClicks = [];
+  updateFieldPanel();
+  updateSummary();
+};
+
+// ── cell click ────────────────────────────────────────────────────────────
+
+function onCellClick(td) {
+  const ref   = td.dataset.cellRef;
+  const value = td.textContent.trim();
+
+  // Auto-select first unmapped field if none active
+  if (!activeField) {
+    const next = FIELDS.find(function (f) { return !fieldMappings[f.name]; });
+    if (!next) return;
+    setActiveField(next.name);
+  }
+
+  const fieldDef  = FIELDS.find(function (f) { return f.name === activeField; });
+  const isTable   = fieldDef && fieldDef.default_type === 'table';
+
+  // Clear old highlight for this field
+  if (fieldMappings[activeField]) clearHighlight(fieldMappings[activeField].cell);
+
+  // Determine type
+  let type = (fieldDef ? fieldDef.default_type : null) || 'text';
+  if (type !== 'table') type = detectType(value);
+
+  // Assign
+  fieldMappings[activeField] = { cell: ref, value: value, type: type };
+  highlightCell(ref);
+
+  // Track for range detection
+  const row = parseInt(ref.match(/\d+/)[0], 10);
+  const col = ref.match(/[A-Z]+/)[0];
+  recentClicks.push({ ref: ref, row: row, col: col, fieldName: activeField });
+  if (recentClicks.length > 3) recentClicks.shift();
+
+  updateFieldPanel();
+  updateSummary();
+  checkRangePattern();
+
+  // For table-type fields: don't auto-advance (user may click more cells)
+  if (isTable) return;
+
+  // Auto-advance to next unmapped field
+  const prev = activeField;
+  const next = FIELDS.find(function (f) { return f.name !== prev && !fieldMappings[f.name]; });
+  setActiveField(next ? next.name : null);
+}
+
+// ── global actions ────────────────────────────────────────────────────────
+
+window.setActiveField = setActiveField;
+
+window.resetAll = function () {
+  Object.keys(fieldMappings).forEach(function (k) { clearHighlight(fieldMappings[k].cell); });
+  fieldMappings = {};
+  recentClicks  = [];
+  document.getElementById('summarySection').style.display = 'none';
+  document.getElementById('rangeBanner').style.display = 'none';
+  document.getElementById('confirmNote').textContent = '';
+  updateFieldPanel();
+  if (FIELDS.length > 0) setActiveField(FIELDS[0].name);
+};
+
+window.confirmTemplate = function () {
+  const mapped = FIELDS.filter(function (f) { return fieldMappings[f.name]; });
+  if (mapped.length === 0) {
+    alert('Please map at least one field before saving.');
+    return;
+  }
+  document.getElementById('fieldMappingsInput').value = JSON.stringify(fieldMappings);
+  document.getElementById('saveForm').submit();
+};
+
+window.switchTab = function (tabName) {
+  // Re-POST the fetch form for the new tab
+  const f = document.createElement('form');
+  f.method = 'POST';
+  f.action = window.location.href;
+  const fields = {
+    csrfmiddlewaretoken: '{{ csrf_token }}',
+    step: 'fetch',
+    sheet_url: '{{ sheet_url|escapejs }}',
+    template_type: '{{ template_type|escapejs }}',
+    tab_name: tabName,
+    name: '{{ name|escapejs }}',
+    {% if project %}project_id: '{{ project.id }}',{% endif %}
+  };
+  Object.entries(fields).forEach(function ([k, v]) {
+    const inp = document.createElement('input');
+    inp.type = 'hidden'; inp.name = k; inp.value = v;
+    f.appendChild(inp);
+  });
+  document.body.appendChild(f);
+  f.submit();
+};
+
+// ── init ──────────────────────────────────────────────────────────────────
+
+document.addEventListener('DOMContentLoaded', function () {
+  // Wire cell click handlers
+  document.querySelectorAll('[data-cell-ref]').forEach(function (td) {
+    td.addEventListener('click', function () { onCellClick(this); });
+    td.addEventListener('mouseenter', function () {
+      if (!this.style.outline) this.style.background = '#f0f7ff';
+    });
+    td.addEventListener('mouseleave', function () {
+      if (!this.style.outline) this.style.background = '#fff';
+    });
+  });
+
+  // Pre-fill from existing mappings (edit mode)
+  if (Object.keys(EXISTING).length > 0) {
+    Object.assign(fieldMappings, EXISTING);
+    Object.values(fieldMappings).forEach(function (m) {
+      if (m.cell && !m.cell.includes(':')) highlightCell(m.cell);
+    });
+    updateFieldPanel();
+    updateSummary();
+  }
+
+  // Activate first unmapped field
+  const first = FIELDS.find(function (f) { return !fieldMappings[f.name]; });
+  if (first) setActiveField(first.name);
+});
+
+}());
+</script>
+{% endif %}
+{% endblock %}
